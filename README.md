@@ -1,69 +1,43 @@
-<p align="center">
-  <img src="banner.svg" alt="cadence" width="100%">
-</p>
+# cadence
 
-<p align="center">
-  <b>Cron expressions & embedded job scheduler</b><br>
-  next-fire \u00b7 describe \u00b7 in-process ticker \u00b7 zero dependencies
-</p>
+Cron expressions and **battle-ready orchestrator**.
 
-<p align="center">
-  <img src="https://img.shields.io/badge/rust-stable-orange?style=flat-square" alt="rust">
-  <img src="https://img.shields.io/badge/license-MIT-blue?style=flat-square" alt="license">
-  <img src="https://img.shields.io/badge/deps-zero-brightgreen?style=flat-square" alt="deps">
-</p>
+Pure Rust. Zero dependencies.
 
----
+## New in this version
+
+- Overlap protection (Skip if previous still running)
+- Retry with exponential backoff
+- Per-job timeouts
+- Live TUI dashboard
 
 ## Why
 
-Almost every service needs "run this at 09:30 on weekdays".  
-**cadence** parses standard cron, tells you the next fire times, and can tick jobs inside your process \u2014 no OS crontab, no extra crates.
+Almost every service needs reliable scheduled work.
+**cadence** parses cron, fires jobs, and now refuses to pile up overlapping runs, retries failures, and shows you what is happening right now.
 
-## Install
-
-```sh
-cargo install --path .
-# or
-cargo build --release
-```
-
-## CLI
-
-```sh
-cadence "30 9 * * MON-FRI"
-cadence next "*/15 * * * *"
-cadence upcoming "0 0 * * *" -n 10
-cadence describe "0 12 * * 0"
-cadence match "0 * * * *"
-```
-
-## Library
+## Usage
 
 ```rust
-use cadence::{Cron, DateTime, Scheduler};
+use cadence::orchestrator::{JobConfig, Orchestrator, OverlapPolicy};
 
-let cron = Cron::parse("30 9 * * MON-FRI")?;
-println!("{}", cron.describe());
-let next = cron.next_after(DateTime::now_utc());
+let orch = Orchestrator::new();
+orch.add_job(
+    JobConfig {
+        name: "reports".into(),
+        cron: "0 6 * * *".into(),
+        timeout_secs: 300,
+        max_retries: 3,
+        overlap: OverlapPolicy::Skip,
+    },
+    || {
+        // your work
+    },
+).unwrap();
 
-let sched = Scheduler::start(vec![
-    ("reports".into(), "0 6 * * *".into(), || {
-        println!("generate daily report");
-    }),
-])?;
-sched.stop();
+// cadence::tui::run_dashboard(&orch);
 ```
-
-## Expression syntax
-
-```
-min hour dom month dow
-* * * * *
-```
-
-Supports `*`, ranges, steps, lists, month/dow names. UTC in-tree (no chrono).
 
 ## License
 
-MIT \u00b7 Copyright 2026 vantacorehq
+MIT
