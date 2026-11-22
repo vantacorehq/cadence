@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="200" viewBox="0 0 1200 200">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" style="stop-color:#0a0a0a"/>
+      <stop offset="100%" style="stop-color:#141414"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" style="stop-color:#c4a35a"/>
+      <stop offset="100%" style="stop-color:#e8d5a3"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="200" fill="url(#bg)"/>
+  <text x="60" y="115" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="64" font-weight="700" fill="url(#accent)">cadence</text>
+  <text x="60" y="155" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#888">cron \u00b7 next-fire \u00b7 embedded scheduler</text>
+  <circle cx="1040" cy="100" r="36" fill="none" stroke="#c4a35a" stroke-width="2.5" opacity="0.8"/>
+  <line x1="1040" y1="100" x2="1040" y2="72" stroke="#e8d5a3" stroke-width="2.5" stroke-linecap="round"/>
+  <line x1="1040" y1="100" x2="1062" y2="112" stroke="#e8d5a3" stroke-width="2" stroke-linecap="round"/>
+</svg>
