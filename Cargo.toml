@@ -2,16 +2,10 @@
 name = "cadence"
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
 description = "Cron expressions and embedded job scheduler. Next-fire, describe, tick. Pure Rust. Zero dependencies."
-readme = "README.md"
+license = "MIT"
 repository = "https://github.com/vantacorehq/cadence"
-keywords = ["cron", "scheduler", "job", "timer", "schedule"]
-categories = ["date-and-time", "parsing"]
+keywords = ["cron", "scheduler", "jobs", "orchestrator", "zero-dependency"]
+categories = ["date-and-time", "asynchronous"]
 
 [dependencies]
-# ZERO DEPENDENCIES.
-
-[[bin]]
-name = "cadence"
-path = "src/main.rs"
