@@ -69,12 +69,6 @@ fn main() {
 cargo test
 ```
 
-## Commercial
-
-Need distributed scheduling, persistent job store, or integration with your existing workers?
-
-Typical engagement: **$900 – $2 800**.
-
 ## License
 
 MIT
