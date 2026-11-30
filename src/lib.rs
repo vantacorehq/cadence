@@ -162,7 +162,7 @@ impl Cron {
     pub fn matches_unix(&self, timestamp: i64) -> bool {
         let days_since_epoch = timestamp.div_euclid(86_400);
         let seconds_in_day = timestamp.rem_euclid(86_400);
-        let minute = (seconds_in_day / 60) as usize;
+        let minute = (seconds_in_day / 60 % 60) as usize;
         let hour = (seconds_in_day / 3_600) as usize;
         let (_, month, day) = civil_from_days(days_since_epoch);
         let weekday = (days_since_epoch + 4).rem_euclid(7) as usize;
