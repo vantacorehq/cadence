@@ -359,8 +359,12 @@ mod tests {
     #[test]
     fn registers_valid_jobs_and_rejects_duplicate_names() {
         let scheduler = Orchestrator::new();
-        assert!(scheduler.add_job(config("first", OverlapPolicy::Skip), || {}).is_ok());
-        assert!(scheduler.add_job(config("first", OverlapPolicy::Skip), || {}).is_err());
+        assert!(scheduler
+            .add_job(config("first", OverlapPolicy::Skip), || {})
+            .is_ok());
+        assert!(scheduler
+            .add_job(config("first", OverlapPolicy::Skip), || {})
+            .is_err());
     }
 
     #[test]
@@ -378,9 +382,11 @@ mod tests {
         let call_counter = Arc::clone(&calls);
         let mut job = config("once-per-minute", OverlapPolicy::Skip);
         job.cron = "* * * * *".into();
-        scheduler.add_job(job, move || {
-            call_counter.fetch_add(1, Ordering::SeqCst);
-        }).unwrap();
+        scheduler
+            .add_job(job, move || {
+                call_counter.fetch_add(1, Ordering::SeqCst);
+            })
+            .unwrap();
         scheduler.jobs.lock().unwrap()[0].next_fire = DateTime::now().unix_seconds() - 1;
 
         let runner = Arc::clone(&scheduler);
