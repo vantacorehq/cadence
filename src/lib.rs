@@ -36,7 +36,9 @@ impl std::error::Error for ParseError {}
 
 impl ParseError {
     fn new(message: impl Into<String>) -> Self {
-        Self { message: message.into() }
+        Self {
+            message: message.into(),
+        }
     }
 }
 
@@ -74,9 +76,13 @@ fn parse_field<const N: usize>(
         let step = match slash.next() {
             Some(raw) => {
                 if slash.next().is_some() {
-                    return Err(ParseError::new(format!("too many '/' in {} item: {}", field, part)));
+                    return Err(ParseError::new(format!(
+                        "too many '/' in {} item: {}",
+                        field, part
+                    )));
                 }
-                let parsed = raw.parse::<u8>()
+                let parsed = raw
+                    .parse::<u8>()
                     .map_err(|_| ParseError::new(format!("invalid {} step: {}", field, raw)))?;
                 if parsed == 0 {
                     return Err(ParseError::new(format!("{} step must be positive", field)));
@@ -92,7 +98,10 @@ fn parse_field<const N: usize>(
             let start = parse_number(left, min, max, field)?;
             let end = parse_number(right, min, max, field)?;
             if start > end {
-                return Err(ParseError::new(format!("descending {} range: {}", field, range)));
+                return Err(ParseError::new(format!(
+                    "descending {} range: {}",
+                    field, range
+                )));
             }
             (start, end)
         } else {
@@ -102,7 +111,11 @@ fn parse_field<const N: usize>(
 
         let mut current = start;
         while current <= end {
-            let index = if sunday_alias && current == 7 { 0 } else { current as usize };
+            let index = if sunday_alias && current == 7 {
+                0
+            } else {
+                current as usize
+            };
             if index >= N {
                 return Err(ParseError::new(format!("{} index out of range", field)));
             }
@@ -115,7 +128,10 @@ fn parse_field<const N: usize>(
     }
 
     if !selected.iter().any(|value| *value) {
-        return Err(ParseError::new(format!("{} field selects no values", field)));
+        return Err(ParseError::new(format!(
+            "{} field selects no values",
+            field
+        )));
     }
     Ok(selected)
 }
@@ -124,7 +140,9 @@ impl Cron {
     pub fn parse(expression: &str) -> Result<Self, ParseError> {
         let fields: Vec<&str> = expression.split_whitespace().collect();
         if fields.len() != 5 {
-            return Err(ParseError::new("cron expression must contain exactly five fields"));
+            return Err(ParseError::new(
+                "cron expression must contain exactly five fields",
+            ));
         }
         let days = parse_field::<32>(fields[2], 1, 31, "day-of-month", false)?;
         let weekdays = parse_field::<7>(fields[4], 0, 7, "day-of-week", true)?;
@@ -179,7 +197,8 @@ fn civil_from_days(days: i64) -> (i64, u8, u8) {
     let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 }.div_euclid(146_097);
     let day_of_era = z - era * 146_097;
-    let year_of_era = (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
     let mut year = year_of_era + era * 400;
     let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
     let month_prime = (5 * day_of_year + 2) / 153;
@@ -237,7 +256,10 @@ mod tests {
     fn sunday_seven_is_an_alias_for_zero() {
         let zero = Cron::parse("0 0 * * 0").unwrap();
         let seven = Cron::parse("0 0 * * 7").unwrap();
-        assert_eq!(zero.matches_unix(1_704_585_600), seven.matches_unix(1_704_585_600));
+        assert_eq!(
+            zero.matches_unix(1_704_585_600),
+            seven.matches_unix(1_704_585_600)
+        );
     }
 
     #[test]
