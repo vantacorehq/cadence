@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// both fields are restricted. All timestamps are interpreted as UTC.
 #[derive(Clone, Debug)]
 pub struct Cron {
-    source: String,
+    pub source: String,
     minutes: [bool; 60],
     hours: [bool; 24],
     days: [bool; 32],
