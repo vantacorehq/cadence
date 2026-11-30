@@ -34,9 +34,16 @@ pub enum OverlapPolicy {
 #[derive(Debug, Clone)]
 pub enum JobState {
     Idle,
-    Running { started: Instant },
-    TimedOut { elapsed: Duration },
-    Failed { attempt: u32, retry_at: Option<Instant> },
+    Running {
+        started: Instant,
+    },
+    TimedOut {
+        elapsed: Duration,
+    },
+    Failed {
+        attempt: u32,
+        retry_at: Option<Instant>,
+    },
     Success,
 }
 
@@ -99,11 +106,14 @@ impl Orchestrator {
         }
         let cron = Cron::parse(&config.cron).map_err(|error| error.to_string())?;
         let now = DateTime::now().unix_seconds();
-        let next_fire = cron
-            .next_after(now)
-            .ok_or_else(|| "cron expression has no occurrence within the search horizon".to_string())?;
+        let next_fire = cron.next_after(now).ok_or_else(|| {
+            "cron expression has no occurrence within the search horizon".to_string()
+        })?;
 
-        let mut jobs = self.jobs.lock().map_err(|_| "job registry is poisoned".to_string())?;
+        let mut jobs = self
+            .jobs
+            .lock()
+            .map_err(|_| "job registry is poisoned".to_string())?;
         if jobs.iter().any(|job| job.config.name == config.name) {
             return Err(format!("job name already registered: {}", config.name));
         }
@@ -149,7 +159,8 @@ impl Orchestrator {
                 let Some(job) = jobs.get_mut(event.job_index) else {
                     continue;
                 };
-                let Some(position) = job.active.iter().position(|run| run.id == event.run_id) else {
+                let Some(position) = job.active.iter().position(|run| run.id == event.run_id)
+                else {
                     continue;
                 };
                 let completed = job.active.remove(position);
@@ -181,7 +192,12 @@ impl Orchestrator {
                     }
                 } else {
                     job.state = JobState::Running {
-                        started: job.active.iter().map(|run| run.started).min().unwrap_or(now),
+                        started: job
+                            .active
+                            .iter()
+                            .map(|run| run.started)
+                            .min()
+                            .unwrap_or(now),
                     };
                 }
             }
@@ -259,7 +275,9 @@ impl Orchestrator {
                 let status = match &job.state {
                     JobState::Idle => "IDLE".to_string(),
                     JobState::Running { .. } => format!("RUNNING ({})", job.active.len()),
-                    JobState::TimedOut { elapsed } => format!("TIMED OUT ({:.1}s)", elapsed.as_secs_f64()),
+                    JobState::TimedOut { elapsed } => {
+                        format!("TIMED OUT ({:.1}s)", elapsed.as_secs_f64())
+                    }
                     JobState::Failed { attempt, retry_at } => match retry_at {
                         Some(_) => format!("RETRY PENDING (attempt {})", attempt),
                         None => format!("FAILED (attempt {})", attempt),
