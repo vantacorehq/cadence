@@ -126,14 +126,16 @@ impl Cron {
         if fields.len() != 5 {
             return Err(ParseError::new("cron expression must contain exactly five fields"));
         }
+        let days = parse_field::<32>(fields[2], 1, 31, "day-of-month", false)?;
+        let weekdays = parse_field::<7>(fields[4], 0, 7, "day-of-week", true)?;
         Ok(Self {
             minutes: parse_field::<60>(fields[0], 0, 59, "minute", false)?,
             hours: parse_field::<24>(fields[1], 0, 23, "hour", false)?,
-            days: parse_field::<32>(fields[2], 1, 31, "day-of-month", false)?,
+            days,
             months: parse_field::<13>(fields[3], 1, 12, "month", false)?,
-            weekdays: parse_field::<7>(fields[4], 0, 7, "day-of-week", true)?,
-            day_any: fields[2] == "*",
-            weekday_any: fields[4] == "*",
+            weekdays,
+            day_any: days[1..].iter().all(|selected| *selected),
+            weekday_any: weekdays.iter().all(|selected| *selected),
         })
     }
 
