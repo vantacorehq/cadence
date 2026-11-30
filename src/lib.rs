@@ -12,6 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// both fields are restricted. All timestamps are interpreted as UTC.
 #[derive(Clone, Debug)]
 pub struct Cron {
+    source: String,
     minutes: [bool; 60],
     hours: [bool; 24],
     days: [bool; 32],
@@ -147,6 +148,7 @@ impl Cron {
         let days = parse_field::<32>(fields[2], 1, 31, "day-of-month", false)?;
         let weekdays = parse_field::<7>(fields[4], 0, 7, "day-of-week", true)?;
         Ok(Self {
+            source: expression.to_owned(),
             minutes: parse_field::<60>(fields[0], 0, 59, "minute", false)?,
             hours: parse_field::<24>(fields[1], 0, 23, "hour", false)?,
             days,
@@ -179,8 +181,28 @@ impl Cron {
             }
     }
 
+    pub fn matches(&self, timestamp: &DateTime) -> bool {
+        self.matches_unix(timestamp.unix_seconds())
+    }
+
+    pub fn describe(&self) -> String {
+        format!("UTC cron schedule: {}", self.source)
+    }
+
+    pub fn upcoming(&self, start: DateTime, count: usize) -> Vec<DateTime> {
+        let mut results = Vec::with_capacity(count.min(1_000));
+        let mut cursor = start.unix_seconds();
+        for _ in 0..count.min(1_000) {
+            let Some(next) = self.next_after(cursor) else { break };
+            results.push(DateTime::from_unix_seconds(next));
+            cursor = next;
+        }
+        results
+    }
+
     /// Find the next matching UTC minute strictly after the given timestamp.
-    pub fn next_after(&self, timestamp: i64) -> Option<i64> {
+    pub fn next_after<T: Into<i64>>(&self, timestamp: T) -> Option<i64> {
+        let timestamp = timestamp.into();
         let mut candidate = timestamp.div_euclid(60).checked_add(1)?.checked_mul(60)?;
         const SEARCH_LIMIT_MINUTES: i64 = 5 * 366 * 24 * 60;
         for _ in 0..SEARCH_LIMIT_MINUTES {
@@ -213,6 +235,10 @@ fn civil_from_days(days: i64) -> (i64, u8, u8) {
 pub struct DateTime(i64);
 
 impl DateTime {
+    pub fn now_utc() -> Self {
+        Self::now()
+    }
+
     pub fn now() -> Self {
         let seconds = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -228,6 +254,16 @@ impl DateTime {
 
     pub const fn unix_seconds(self) -> i64 {
         self.0
+    }
+}
+
+impl From<DateTime> for i64 {
+    fn from(value: DateTime) -> Self { value.0 }
+}
+
+impl std::fmt::Display for DateTime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.0)
     }
 }
 
