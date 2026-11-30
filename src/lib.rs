@@ -309,6 +309,13 @@ mod tests {
     }
 
     #[test]
+    fn minute_field_is_bounded_to_zero_through_fifty_nine() {
+        let every_fifteen = Cron::parse("*/15 * * * *").unwrap();
+        assert!(every_fifteen.matches_unix(1_704_110_400));
+        assert!(!every_fifteen.matches_unix(1_704_110_460));
+    }
+
+    #[test]
     fn date_conversion_handles_epoch_and_leap_day() {
         assert_eq!(civil_from_days(0), (1970, 1, 1));
         assert_eq!(civil_from_days(19_782), (2024, 2, 29));
