@@ -41,16 +41,18 @@ mod tests {
     #[test]
     fn dashboard_reports_registered_jobs() {
         let scheduler = Orchestrator::new();
-        scheduler.add_job(
-            JobConfig {
-                name: "daily".into(),
-                cron: "0 6 * * *".into(),
-                timeout_secs: 0,
-                max_retries: 0,
-                overlap: OverlapPolicy::Skip,
-            },
-            || {},
-        ).unwrap();
+        scheduler
+            .add_job(
+                JobConfig {
+                    name: "daily".into(),
+                    cron: "0 6 * * *".into(),
+                    timeout_secs: 0,
+                    max_retries: 0,
+                    overlap: OverlapPolicy::Skip,
+                },
+                || {},
+            )
+            .unwrap();
         assert!(render_dashboard(&scheduler).contains("daily"));
         assert!(render_dashboard(&scheduler).contains("IDLE"));
     }
