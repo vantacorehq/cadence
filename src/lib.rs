@@ -193,7 +193,9 @@ impl Cron {
         let mut results = Vec::with_capacity(count.min(1_000));
         let mut cursor = start.unix_seconds();
         for _ in 0..count.min(1_000) {
-            let Some(next) = self.next_after(cursor) else { break };
+            let Some(next) = self.next_after(cursor) else {
+                break;
+            };
             results.push(DateTime::from_unix_seconds(next));
             cursor = next;
         }
@@ -258,7 +260,9 @@ impl DateTime {
 }
 
 impl From<DateTime> for i64 {
-    fn from(value: DateTime) -> Self { value.0 }
+    fn from(value: DateTime) -> Self {
+        value.0
+    }
 }
 
 impl std::fmt::Display for DateTime {
