@@ -381,6 +381,7 @@ mod tests {
         scheduler.add_job(job, move || {
             call_counter.fetch_add(1, Ordering::SeqCst);
         }).unwrap();
+        scheduler.jobs.lock().unwrap()[0].next_fire = DateTime::now().unix_seconds() - 1;
 
         let runner = Arc::clone(&scheduler);
         let handle = thread::spawn(move || runner.run());
