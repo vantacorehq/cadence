@@ -1,7 +1,8 @@
-//! Battle-ready orchestrator on top of cadence.
-//! Overlap protection, retries with backoff, timeouts, live status.
+//! Dependency-free cron job orchestration with overlap policies and retries.
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -12,122 +13,383 @@ use crate::{Cron, DateTime};
 pub struct JobConfig {
     pub name: String,
     pub cron: String,
+    /// Watchdog timeout. Zero disables the watchdog. Rust threads cannot be
+    /// forcibly terminated; a timed-out task remains active until it returns.
     pub timeout_secs: u64,
+    /// Number of retries after the initial failed or panicked execution.
     pub max_retries: u32,
     pub overlap: OverlapPolicy,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OverlapPolicy {
+    /// Ignore a scheduled tick while the job is running.
     Skip,
+    /// Keep at most one pending tick and run it after the active run completes.
     Queue,
+    /// Start a new execution for every scheduled tick.
+    Allow,
 }
 
 #[derive(Debug, Clone)]
 pub enum JobState {
     Idle,
     Running { started: Instant },
-    Failed { attempt: u32, next_retry: Instant },
+    TimedOut { elapsed: Duration },
+    Failed { attempt: u32, retry_at: Option<Instant> },
     Success,
 }
 
 pub struct Orchestrator {
-    jobs: Arc<Mutex<Vec<TrackedJob>>>,
-    stop: Arc<AtomicBool>,
+    jobs: Mutex<Vec<TrackedJob>>,
+    stop: AtomicBool,
+    next_run_id: AtomicU64,
 }
 
 struct TrackedJob {
     config: JobConfig,
     cron: Cron,
+    action: Arc<dyn Fn() + Send + Sync>,
     state: JobState,
-    running: Arc<AtomicBool>,
+    next_fire: i64,
+    active: Vec<ActiveRun>,
+    queued: bool,
+    retry_count: u32,
+    retry_at: Option<Instant>,
+    failure_pending: bool,
     last_run: Option<DateTime>,
+}
+
+struct ActiveRun {
+    id: u64,
+    started: Instant,
+    timed_out: bool,
+}
+
+struct RunEvent {
+    job_index: usize,
+    run_id: u64,
+    succeeded: bool,
+}
+
+impl Default for Orchestrator {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Orchestrator {
     pub fn new() -> Self {
         Self {
-            jobs: Arc::new(Mutex::new(Vec::new())),
-            stop: Arc::new(AtomicBool::new(false)),
+            jobs: Mutex::new(Vec::new()),
+            stop: AtomicBool::new(false),
+            next_run_id: AtomicU64::new(1),
         }
     }
 
-    pub fn add_job<F>(&self, config: JobConfig, f: F) -> Result<(), String>
+    pub fn add_job<F>(&self, config: JobConfig, action: F) -> Result<(), String>
     where
         F: Fn() + Send + Sync + 'static,
     {
-        let cron = Cron::parse(&config.cron).map_err(|e| e.message)?;
-        let running = Arc::new(AtomicBool::new(false));
-        let running2 = Arc::clone(&running);
-        let timeout = config.timeout_secs;
-        let max_retries = config.max_retries;
+        if config.name.trim().is_empty() {
+            return Err("job name must not be empty".into());
+        }
+        if config.cron.trim().is_empty() {
+            return Err("cron expression must not be empty".into());
+        }
+        let cron = Cron::parse(&config.cron).map_err(|error| error.to_string())?;
+        let now = DateTime::now().unix_seconds();
+        let next_fire = cron
+            .next_after(now)
+            .ok_or_else(|| "cron expression has no occurrence within the search horizon".to_string())?;
 
-        let wrapped = move || {
-            if running2.swap(true, Ordering::SeqCst) {
-                // already running → overlap skip
-                return;
-            }
-            let start = Instant::now();
-            let mut attempt = 0;
-            loop {
-                attempt += 1;
-                let handle = thread::spawn(f);
-                let mut done = false;
-                while start.elapsed() < Duration::from_secs(timeout) {
-                    if handle.is_finished() {
-                        done = true;
-                        break;
-                    }
-                    thread::sleep(Duration::from_millis(50));
-                }
-                if done {
-                    let _ = handle.join();
-                    break;
-                } else {
-                    // timeout — in real deployment kill the thread/process
-                    // pure std cannot force-kill threads safely; mark failed
-                    drop(handle);
-                    if attempt > max_retries {
-                        break;
-                    }
-                    let backoff = Duration::from_secs(1u64 << attempt.min(6));
-                    thread::sleep(backoff);
-                }
-            }
-            running2.store(false, Ordering::SeqCst);
-        };
-
-        // Store for TUI / status
-        let mut jobs = self.jobs.lock().unwrap();
+        let mut jobs = self.jobs.lock().map_err(|_| "job registry is poisoned".to_string())?;
+        if jobs.iter().any(|job| job.config.name == config.name) {
+            return Err(format!("job name already registered: {}", config.name));
+        }
         jobs.push(TrackedJob {
             config,
             cron,
+            action: Arc::new(action),
             state: JobState::Idle,
-            running,
+            next_fire,
+            active: Vec::new(),
+            queued: false,
+            retry_count: 0,
+            retry_at: None,
+            failure_pending: false,
             last_run: None,
         });
-
-        // In a full version the scheduler would call wrapped on fire.
-        // Here we expose the building blocks.
-        let _ = wrapped;
         Ok(())
     }
 
-    pub fn status(&self) -> Vec<(String, String)> {
-        let jobs = self.jobs.lock().unwrap();
-        jobs.iter()
-            .map(|j| {
-                let st = if j.running.load(Ordering::SeqCst) {
-                    "RUNNING".to_string()
-                } else {
-                    format!("{:?}", j.state)
+    /// Run the scheduler until stop() is called.
+    ///
+    /// The scheduler wakes every 100 ms. Jobs execute on dedicated worker
+    /// threads; a panicking job is caught and may be retried. A timeout is a
+    /// watchdog, not thread cancellation: Rust has no safe thread-kill API.
+    pub fn run(&self) {
+        self.stop.store(false, Ordering::Release);
+        let (sender, receiver) = mpsc::channel::<RunEvent>();
+
+        while !self.stop.load(Ordering::Acquire) {
+            let now_unix = DateTime::now().unix_seconds();
+            let now = Instant::now();
+            let mut events = Vec::new();
+            while let Ok(event) = receiver.try_recv() {
+                events.push(event);
+            }
+
+            let Ok(mut jobs) = self.jobs.lock() else {
+                self.stop.store(true, Ordering::Release);
+                break;
+            };
+
+            for event in events {
+                let Some(job) = jobs.get_mut(event.job_index) else {
+                    continue;
                 };
-                (j.config.name.clone(), st)
+                let Some(position) = job.active.iter().position(|run| run.id == event.run_id) else {
+                    continue;
+                };
+                let completed = job.active.remove(position);
+                if completed.timed_out || !event.succeeded {
+                    job.failure_pending = true;
+                }
+
+                if job.active.is_empty() {
+                    if job.failure_pending {
+                        schedule_retry(job, now);
+                    } else if job.queued {
+                        job.queued = false;
+                        let id = self.next_run_id.fetch_add(1, Ordering::Relaxed);
+                        if spawn_run(event.job_index, job, &sender, id).is_err() {
+                            job.failure_pending = true;
+                            schedule_retry(job, now);
+                        }
+                    } else {
+                        job.state = if event.succeeded {
+                            JobState::Success
+                        } else {
+                            JobState::Failed {
+                                attempt: job.retry_count.saturating_add(1),
+                                retry_at: None,
+                            }
+                        };
+                        job.retry_count = 0;
+                        job.retry_at = None;
+                    }
+                } else {
+                    job.state = JobState::Running {
+                        started: job.active.iter().map(|run| run.started).min().unwrap_or(now),
+                    };
+                }
+            }
+
+            for (index, job) in jobs.iter_mut().enumerate() {
+                let mut timeout_elapsed = None;
+                if job.config.timeout_secs > 0 {
+                    let limit = Duration::from_secs(job.config.timeout_secs);
+                    for run in &mut job.active {
+                        let elapsed = run.started.elapsed();
+                        if !run.timed_out && elapsed >= limit {
+                            run.timed_out = true;
+                            timeout_elapsed = Some(elapsed);
+                            job.failure_pending = true;
+                        }
+                    }
+                }
+                if let Some(elapsed) = timeout_elapsed {
+                    job.state = JobState::TimedOut { elapsed };
+                }
+
+                if job.active.is_empty() && job.failure_pending && job.retry_at.is_none() {
+                    schedule_retry(job, now);
+                }
+
+                if job.active.is_empty() {
+                    if let Some(retry_at) = job.retry_at {
+                        if now >= retry_at {
+                            job.retry_at = None;
+                            let id = self.next_run_id.fetch_add(1, Ordering::Relaxed);
+                            if spawn_run(index, job, &sender, id).is_err() {
+                                job.failure_pending = true;
+                                schedule_retry(job, now);
+                            }
+                        }
+                    }
+                }
+
+                if now_unix >= job.next_fire {
+                    job.next_fire = job.cron.next_after(now_unix).unwrap_or(i64::MAX);
+                    if !job.active.is_empty() {
+                        match job.config.overlap {
+                            OverlapPolicy::Skip => {}
+                            OverlapPolicy::Queue => job.queued = true,
+                            OverlapPolicy::Allow => {
+                                let id = self.next_run_id.fetch_add(1, Ordering::Relaxed);
+                                if spawn_run(index, job, &sender, id).is_err() {
+                                    job.failure_pending = true;
+                                }
+                            }
+                        }
+                    } else if job.retry_at.is_none() {
+                        let id = self.next_run_id.fetch_add(1, Ordering::Relaxed);
+                        if spawn_run(index, job, &sender, id).is_err() {
+                            job.failure_pending = true;
+                            schedule_retry(job, now);
+                        }
+                    } else if job.config.overlap == OverlapPolicy::Queue {
+                        job.queued = true;
+                    }
+                }
+            }
+
+            drop(jobs);
+            thread::sleep(Duration::from_millis(100));
+        }
+    }
+
+    pub fn status(&self) -> Vec<(String, String)> {
+        let Ok(jobs) = self.jobs.lock() else {
+            return vec![("<registry>".into(), "POISONED".into())];
+        };
+        jobs.iter()
+            .map(|job| {
+                let status = match &job.state {
+                    JobState::Idle => "IDLE".to_string(),
+                    JobState::Running { .. } => format!("RUNNING ({})", job.active.len()),
+                    JobState::TimedOut { elapsed } => format!("TIMED OUT ({:.1}s)", elapsed.as_secs_f64()),
+                    JobState::Failed { attempt, retry_at } => match retry_at {
+                        Some(_) => format!("RETRY PENDING (attempt {})", attempt),
+                        None => format!("FAILED (attempt {})", attempt),
+                    },
+                    JobState::Success => "SUCCESS".to_string(),
+                };
+                (job.config.name.clone(), status)
             })
             .collect()
     }
 
+    pub fn last_run(&self, name: &str) -> Option<DateTime> {
+        let jobs = self.jobs.lock().ok()?;
+        jobs.iter().find(|job| job.config.name == name)?.last_run
+    }
+
     pub fn stop(&self) {
-        self.stop.store(true, Ordering::SeqCst);
+        self.stop.store(true, Ordering::Release);
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+}
+
+fn spawn_run(
+    job_index: usize,
+    job: &mut TrackedJob,
+    sender: &Sender<RunEvent>,
+    run_id: u64,
+) -> Result<(), String> {
+    let action = Arc::clone(&job.action);
+    let sender = sender.clone();
+    let name = job.config.name.clone();
+    let started = Instant::now();
+
+    thread::Builder::new()
+        .name(format!("cadence-{}", name))
+        .spawn(move || {
+            let succeeded = catch_unwind(AssertUnwindSafe(|| action())).is_ok();
+            let _ = sender.send(RunEvent {
+                job_index,
+                run_id,
+                succeeded,
+            });
+        })
+        .map_err(|error| format!("failed to spawn job {}: {}", name, error))?;
+
+    job.active.push(ActiveRun {
+        id: run_id,
+        started,
+        timed_out: false,
+    });
+    job.last_run = Some(DateTime::now());
+    job.retry_at = None;
+    job.state = JobState::Running { started };
+    Ok(())
+}
+
+fn schedule_retry(job: &mut TrackedJob, now: Instant) {
+    job.failure_pending = false;
+    if job.retry_count < job.config.max_retries {
+        job.retry_count += 1;
+        let shift = job.retry_count.min(6);
+        let delay = Duration::from_secs(1u64 << shift);
+        let retry_at = now + delay;
+        job.retry_at = Some(retry_at);
+        job.state = JobState::Failed {
+            attempt: job.retry_count,
+            retry_at: Some(retry_at),
+        };
+    } else {
+        job.retry_at = None;
+        job.state = JobState::Failed {
+            attempt: job.retry_count.saturating_add(1),
+            retry_at: None,
+        };
+        job.retry_count = 0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn config(name: &str, overlap: OverlapPolicy) -> JobConfig {
+        JobConfig {
+            name: name.into(),
+            cron: "* * * * *".into(),
+            timeout_secs: 2,
+            max_retries: 0,
+            overlap,
+        }
+    }
+
+    #[test]
+    fn registers_valid_jobs_and_rejects_duplicate_names() {
+        let scheduler = Orchestrator::new();
+        assert!(scheduler.add_job(config("first", OverlapPolicy::Skip), || {}).is_ok());
+        assert!(scheduler.add_job(config("first", OverlapPolicy::Skip), || {}).is_err());
+    }
+
+    #[test]
+    fn rejects_invalid_cron() {
+        let scheduler = Orchestrator::new();
+        let mut invalid = config("bad", OverlapPolicy::Skip);
+        invalid.cron = "not cron".into();
+        assert!(scheduler.add_job(invalid, || {}).is_err());
+    }
+
+    #[test]
+    fn executes_due_job_and_stops() {
+        let scheduler = Arc::new(Orchestrator::new());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let call_counter = Arc::clone(&calls);
+        let mut job = config("once-per-minute", OverlapPolicy::Skip);
+        job.cron = "* * * * *".into();
+        scheduler.add_job(job, move || {
+            call_counter.fetch_add(1, Ordering::SeqCst);
+        }).unwrap();
+
+        let runner = Arc::clone(&scheduler);
+        let handle = thread::spawn(move || runner.run());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while calls.load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        scheduler.stop();
+        handle.join().unwrap();
+        assert!(calls.load(Ordering::SeqCst) > 0);
     }
 }
