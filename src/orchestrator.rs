@@ -220,7 +220,8 @@ impl Orchestrator {
                         }
                         if run.timed_out {
                             timeout_elapsed = Some(
-                                timeout_elapsed.map_or(elapsed, |current: Duration| current.max(elapsed)),
+                                timeout_elapsed
+                                    .map_or(elapsed, |current: Duration| current.max(elapsed)),
                             );
                         }
                     }
@@ -469,7 +470,9 @@ mod tests {
         }
         let runner = Arc::clone(&orchestrator);
         let handle = thread::spawn(move || runner.run());
-        first_started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        first_started_rx
+            .recv_timeout(Duration::from_secs(1))
+            .unwrap();
         thread::sleep(Duration::from_millis(1200));
 
         {
@@ -535,7 +538,10 @@ mod tests {
         }
         orchestrator.stop();
         handle.join().unwrap();
-        assert!(pending, "scheduled Allow run must not cancel the pending retry");
+        assert!(
+            pending,
+            "scheduled Allow run must not cancel the pending retry"
+        );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
