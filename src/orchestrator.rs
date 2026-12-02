@@ -216,8 +216,12 @@ impl Orchestrator {
                         let elapsed = run.started.elapsed();
                         if !run.timed_out && elapsed >= limit {
                             run.timed_out = true;
-                            timeout_elapsed = Some(elapsed);
                             job.failure_pending = true;
+                        }
+                        if run.timed_out {
+                            timeout_elapsed = Some(
+                                timeout_elapsed.map_or(elapsed, |current: Duration| current.max(elapsed)),
+                            );
                         }
                     }
                 }
@@ -432,6 +436,63 @@ mod tests {
         handle.join().unwrap();
         assert!(calls.load(Ordering::SeqCst) > 0);
     }
+    #[test]
+    fn timed_out_state_survives_completion_of_an_overlapping_run() {
+        use std::sync::mpsc;
+
+        let orchestrator = Arc::new(Orchestrator::new());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let second_done = Arc::new(AtomicBool::new(false));
+        let action_calls = Arc::clone(&calls);
+        let action_done = Arc::clone(&second_done);
+        let (first_started_tx, first_started_rx) = mpsc::channel();
+        let (release_first_tx, release_first_rx) = mpsc::channel();
+
+        let mut cfg = config("timeout-status", OverlapPolicy::Allow);
+        cfg.timeout_secs = 1;
+        orchestrator
+            .add_job(cfg, move || {
+                if action_calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                    first_started_tx.send(()).unwrap();
+                    release_first_rx
+                        .recv_timeout(Duration::from_secs(5))
+                        .unwrap();
+                } else {
+                    action_done.store(true, Ordering::SeqCst);
+                }
+            })
+            .unwrap();
+
+        {
+            let mut jobs = orchestrator.jobs.lock().unwrap();
+            jobs[0].next_fire = DateTime::now().unix_seconds().saturating_sub(1);
+        }
+        let runner = Arc::clone(&orchestrator);
+        let handle = thread::spawn(move || runner.run());
+        first_started_rx.recv_timeout(Duration::from_secs(1)).unwrap();
+        thread::sleep(Duration::from_millis(1200));
+
+        {
+            let mut jobs = orchestrator.jobs.lock().unwrap();
+            jobs[0].next_fire = DateTime::now().unix_seconds().saturating_sub(1);
+        }
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !second_done.load(Ordering::SeqCst) && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        assert!(second_done.load(Ordering::SeqCst));
+        thread::sleep(Duration::from_millis(200));
+        assert!(
+            orchestrator.status()[0].1.contains("TIMED OUT"),
+            "timed-out active run must remain visible: {:?}",
+            orchestrator.status()
+        );
+
+        release_first_tx.send(()).unwrap();
+        orchestrator.stop();
+        handle.join().unwrap();
+    }
+
     #[test]
     fn allow_scheduled_tick_preserves_a_pending_retry() {
         let calls = Arc::new(AtomicUsize::new(0));
