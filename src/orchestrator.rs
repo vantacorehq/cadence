@@ -446,10 +446,10 @@ mod tests {
         let second_done = Arc::new(AtomicBool::new(false));
         let action_calls = Arc::clone(&calls);
         let action_done = Arc::clone(&second_done);
-        let action_release = Arc::clone(&release_first_rx);
         let (first_started_tx, first_started_rx) = mpsc::channel();
         let (release_first_tx, release_first_rx) = mpsc::channel();
         let release_first_rx = Arc::new(Mutex::new(release_first_rx));
+        let action_release = Arc::clone(&release_first_rx);
 
         let mut cfg = config("timeout-status", OverlapPolicy::Allow);
         cfg.timeout_secs = 1;
