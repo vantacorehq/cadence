@@ -432,4 +432,50 @@ mod tests {
         handle.join().unwrap();
         assert!(calls.load(Ordering::SeqCst) > 0);
     }
+    #[test]
+    fn allow_scheduled_tick_preserves_a_pending_retry() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let orchestrator = Arc::new(Orchestrator::new());
+        let observed = Arc::clone(&calls);
+        let mut cfg = config("allow-with-retry", OverlapPolicy::Allow);
+        cfg.timeout_secs = 0;
+        cfg.max_retries = 1;
+        orchestrator
+            .add_job(cfg, move || {
+                observed.fetch_add(1, Ordering::SeqCst);
+            })
+            .unwrap();
+
+        {
+            let mut jobs = orchestrator.jobs.lock().unwrap();
+            let job = &mut jobs[0];
+            job.next_fire = DateTime::now().unix_seconds().saturating_sub(1);
+            let retry_at = Instant::now() + Duration::from_secs(60);
+            job.retry_count = 1;
+            job.retry_at = Some(retry_at);
+            job.state = JobState::Failed {
+                attempt: 1,
+                retry_at: Some(retry_at),
+            };
+        }
+
+        let runner = Arc::clone(&orchestrator);
+        let handle = thread::spawn(move || runner.run());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut pending = false;
+        while Instant::now() < deadline {
+            if calls.load(Ordering::SeqCst) == 1
+                && orchestrator.status()[0].1.starts_with("RETRY PENDING")
+            {
+                pending = true;
+                break;
+            }
+            thread::sleep(Duration::from_millis(20));
+        }
+        orchestrator.stop();
+        handle.join().unwrap();
+        assert!(pending, "scheduled Allow run must not cancel the pending retry");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
 }
