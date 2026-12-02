@@ -439,15 +439,17 @@ mod tests {
     }
     #[test]
     fn timed_out_state_survives_completion_of_an_overlapping_run() {
-        use std::sync::mpsc;
+        use std::sync::{mpsc, Mutex};
 
         let orchestrator = Arc::new(Orchestrator::new());
         let calls = Arc::new(AtomicUsize::new(0));
         let second_done = Arc::new(AtomicBool::new(false));
         let action_calls = Arc::clone(&calls);
         let action_done = Arc::clone(&second_done);
+        let action_release = Arc::clone(&release_first_rx);
         let (first_started_tx, first_started_rx) = mpsc::channel();
         let (release_first_tx, release_first_rx) = mpsc::channel();
+        let release_first_rx = Arc::new(Mutex::new(release_first_rx));
 
         let mut cfg = config("timeout-status", OverlapPolicy::Allow);
         cfg.timeout_secs = 1;
@@ -455,7 +457,9 @@ mod tests {
             .add_job(cfg, move || {
                 if action_calls.fetch_add(1, Ordering::SeqCst) == 0 {
                     first_started_tx.send(()).unwrap();
-                    release_first_rx
+                    action_release
+                        .lock()
+                        .unwrap()
                         .recv_timeout(Duration::from_secs(5))
                         .unwrap();
                 } else {
