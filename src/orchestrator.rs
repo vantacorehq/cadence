@@ -381,7 +381,7 @@ fn schedule_retry(job: &mut TrackedJob, now: Instant) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     fn config(name: &str, overlap: OverlapPolicy) -> JobConfig {
         JobConfig {
