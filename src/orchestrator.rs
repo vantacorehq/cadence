@@ -178,6 +178,13 @@ impl Orchestrator {
                             job.failure_pending = true;
                             schedule_retry(job, now);
                         }
+                    } else if let Some(retry_at) = job.retry_at {
+                        // A scheduled Allow-policy run is independent of a
+                        // previously scheduled retry. Keep that retry pending.
+                        job.state = JobState::Failed {
+                            attempt: job.retry_count,
+                            retry_at: Some(retry_at),
+                        };
                     } else {
                         job.state = if event.succeeded {
                             JobState::Success
@@ -188,7 +195,6 @@ impl Orchestrator {
                             }
                         };
                         job.retry_count = 0;
-                        job.retry_at = None;
                     }
                 } else {
                     job.state = JobState::Running {
@@ -257,6 +263,15 @@ impl Orchestrator {
                         }
                     } else if job.config.overlap == OverlapPolicy::Queue {
                         job.queued = true;
+                    } else if job.config.overlap == OverlapPolicy::Allow {
+                        let pending_retry = job.retry_at;
+                        let id = self.next_run_id.fetch_add(1, Ordering::Relaxed);
+                        if spawn_run(index, job, &sender, id).is_err() {
+                            job.failure_pending = true;
+                            schedule_retry(job, now);
+                        } else {
+                            job.retry_at = pending_retry;
+                        }
                     }
                 }
             }
