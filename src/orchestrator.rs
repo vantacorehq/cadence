@@ -164,7 +164,7 @@ impl Orchestrator {
                     continue;
                 };
                 let completed = job.active.remove(position);
-                if completed.timed_out || !event.succeeded {
+                if run_timed_out(&completed, job.config.timeout_secs) || !event.succeeded {
                     job.failure_pending = true;
                 }
 
@@ -214,7 +214,7 @@ impl Orchestrator {
                     let limit = Duration::from_secs(job.config.timeout_secs);
                     for run in &mut job.active {
                         let elapsed = run.started.elapsed();
-                        if !run.timed_out && elapsed >= limit {
+                        if !run.timed_out && run_timed_out(run, job.config.timeout_secs) {
                             run.timed_out = true;
                             job.failure_pending = true;
                         }
@@ -323,6 +323,11 @@ impl Orchestrator {
     }
 }
 
+fn run_timed_out(run: &ActiveRun, timeout_secs: u64) -> bool {
+    run.timed_out
+        || (timeout_secs > 0 && run.started.elapsed() >= Duration::from_secs(timeout_secs))
+}
+
 fn spawn_run(
     job_index: usize,
     job: &mut TrackedJob,
@@ -392,6 +397,17 @@ mod tests {
             max_retries: 0,
             overlap,
         }
+    }
+
+    #[test]
+    fn completion_is_still_a_timeout_if_the_poll_loop_missed_the_deadline() {
+        let run = ActiveRun {
+            id: 1,
+            started: Instant::now() - Duration::from_secs(2),
+            timed_out: false,
+        };
+        assert!(run_timed_out(&run, 1));
+        assert!(!run_timed_out(&run, 0));
     }
 
     #[test]
