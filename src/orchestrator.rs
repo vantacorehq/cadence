@@ -211,7 +211,6 @@ impl Orchestrator {
             for (index, job) in jobs.iter_mut().enumerate() {
                 let mut timeout_elapsed = None;
                 if job.config.timeout_secs > 0 {
-                    let limit = Duration::from_secs(job.config.timeout_secs);
                     for run in &mut job.active {
                         let elapsed = run.started.elapsed();
                         if !run.timed_out && run_timed_out(run, job.config.timeout_secs) {
